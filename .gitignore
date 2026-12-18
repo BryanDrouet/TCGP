@@ -1,7 +1,3 @@
-# Supabase configuration (contains sensitive API keys)
-# Copy supabase-config.js.template to supabase-config.js and add your keys
-supabase-config.js
-
 # Node modules (if you add npm in the future)
 node_modules/
 npm-debug.log*
@@ -30,3 +26,6 @@ build/
 .env
 .env.local
 .env.production
+
+# Exports de données joueurs (données personnelles, ne pas committer)
+backups/*.json

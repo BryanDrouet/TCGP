@@ -1,5 +1,6 @@
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_CONFIG } from './supabase-config.js';
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+import { getAuth, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signOut, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+import { getFirestore, doc, setDoc, updateDoc, arrayUnion, getDoc, collection, getDocs, deleteDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 // --- SYSTÈME DE LOGGING ---
 const Logger = {
@@ -68,7 +69,7 @@ async function _flushPendingRevealed(_id) {
     clearTimeout(_saveBoosterTimer);
     _saveBoosterTimer = null;
     try {
-        await safeSetPlayerDoc(_id, { boosterrevealedcards: toSave }, { merge: true });
+        await safeSetPlayerDoc(_id, { boosterRevealedCards: toSave }, { merge: true });
     } catch (e) {
         console.error('Erreur sauvegarde (batch) révélation:', e);
     }
@@ -161,10 +162,10 @@ async function _processPlayerWriteQueue() {
                         const deduped = Array.from(new Map(items.map(c => [c && c.id ? c.id : JSON.stringify(c), c])).values());
                         items = deduped;
                     } catch (er) { /* fallback: use original items */ }
-                    await arrayUnionUpdate(item._id, 'collection', items);
+                    await setDoc(doc(db, 'players', item._id), { collection: arrayUnion(...items) }, { merge: true });
                 }
             } else {
-                await setPlayerDoc(item._id, item.data, item.options || { merge: true });
+                await setDoc(doc(db, 'players', item._id), item.data, item.options || { merge: true });
             }
             // success -> remove this item
             queue.splice(i, 1);
@@ -210,12 +211,12 @@ async function safeSetPlayerDoc(_id, data, options = { merge: true }) {
             return;
         }
 
-        await setPlayerDoc(_id, data, options);
+        await setDoc(doc(db, 'players', _id), data, options);
         window._lastPlayerWriteAt[_id] = Date.now();
     } catch (e) {
         const isQuota = (e && e.code && e.code === 'resource-exhausted') || (e && typeof e.message === 'string' && e.message.toLowerCase().includes('quota'));
         if (isQuota) {
-            console.warn('Quota dépassé — mise en file d\'attente de l\'écriture', { _id, data });
+            console.warn('Quota Firestore dépassé — mise en file d\'attente de l\'écriture', { _id, data });
             _enqueuePlayerWrite(_id, data, options);
         } else {
             // rethrow for other handlers
@@ -382,161 +383,20 @@ const POINTS_FOR_BONUS_PACK = 30;
 const BOOSTER_DELAY_SECONDS = 3;
 const AUTH_LOADING_TIMEOUT_MS = 10000; // 10 secondes max pour l'authentification
 
-// SUPABASE CONFIG
-const supabase = createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.anonKey);
+// TA CONFIG FIREBASE (Celle que tu m'as donnée)
+const firebaseConfig = {
+    apiKey: "AIzaSyBdtS508E3KBTZHfOTb7kl-XDc9vVn3oZI",
+    authDomain: "tcgp-27e34.firebaseapp.com",
+    projectId: "tcgp-27e34",
+    storageBucket: "tcgp-27e34.firebasestorage.app",
+    messagingSenderId: "7412987658",
+    appId: "1:7412987658:web:87f0a63b9b7c95548bacf3"
+};
 
-// Supabase error codes
-const SUPABASE_ERROR_NOT_FOUND = 'PGRST116'; // PostgreSQL REST error: row not found
-
-// Supabase database helpers
-async function getPlayerDoc(_id) {
-    const { data, error } = await supabase
-        .from('players')
-        .select('*')
-        .eq('_id', _id)
-        .single();
-    
-    if (error && error.code !== SUPABASE_ERROR_NOT_FOUND) {
-        console.error('Error fetching player for _id:', _id, error);
-        throw error;
-    }
-    
-    return {
-        exists: () => !!data,
-        data: () => data || {}
-    };
-}
-
-async function setPlayerDoc(_id, updates, options = {}) {
-    let result;
-    
-    if (options.merge) {
-        // Only fetch existing data if merge is needed
-        const { data: existingData } = await supabase
-            .from('players')
-            .select('*')
-            .eq('_id', _id)
-            .single();
-        
-        if (existingData) {
-            // Update existing record with merged data
-            const mergedData = { ...existingData, ...updates };
-            result = await supabase
-                .from('players')
-                .update(mergedData)
-                .eq('_id', _id);
-        } else {
-            // Insert new record
-            result = await supabase
-                .from('players')
-                .insert({ ...updates, _id: _id });
-        }
-    } else {
-        // Try to update first without fetching
-        result = await supabase
-            .from('players')
-            .update(updates)
-            .eq('_id', _id);
-        
-        // If no rows updated, try to insert
-        if (result.status === 200 && result.statusText === 'OK' && !result.error) {
-            // Check if update actually affected rows by trying to fetch
-            const { data: check } = await supabase
-                .from('players')
-                .select('id')
-                .eq('_id', _id)
-                .single();
-            
-            if (!check) {
-                // No existing record, insert new one
-                result = await supabase
-                    .from('players')
-                    .insert({ ...updates, _id: _id });
-            }
-        }
-    }
-    
-    if (result.error) {
-        console.error('Error setting player doc:', result.error);
-        throw result.error;
-    }
-    
-    return result;
-}
-
-async function updatePlayerDoc(_id, updates) {
-    const { error } = await supabase
-        .from('players')
-        .update(updates)
-        .eq('_id', _id);
-    
-    if (error) {
-        console.error('Error updating player:', error);
-        throw error;
-    }
-}
-
-async function deletePlayerDoc(_id) {
-    const { error } = await supabase
-        .from('players')
-        .delete()
-        .eq('_id', _id);
-    
-    if (error) {
-        console.error('Error deleting player:', error);
-        throw error;
-    }
-}
-
-async function deleteSessionDoc(_id) {
-    const { error } = await supabase
-        .from('sessions')
-        .delete()
-        .eq('_id', _id);
-    
-    if (error) {
-        console.error('Error deleting session:', error);
-        throw error;
-    }
-}
-
-async function getAllPlayers() {
-    const { data, error } = await supabase
-        .from('players')
-        .select('*')
-        .order('created_at', { ascending: false });
-    
-    if (error) {
-        console.error('Error fetching all players:', error);
-        throw error;
-    }
-    
-    return data || [];
-}
-
-// Helper to add items to array in JSONB column
-async function arrayUnionUpdate(_id, field, items) {
-    const { data: currentData } = await supabase
-        .from('players')
-        .select(field)
-        .eq('_id', _id)
-        .single();
-    
-    if (!currentData) return;
-    
-    const currentArray = currentData[field] || [];
-    const newArray = [...currentArray, ...items];
-    
-    const { error } = await supabase
-        .from('players')
-        .update({ [field]: newArray })
-        .eq('_id', _id);
-    
-    if (error) {
-        console.error(`Error updating ${field}:`, error);
-        throw error;
-    }
-}
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const provider = new GoogleAuthProvider();
 
 // Try to flush any queued player writes from previous sessions
 try {
@@ -545,27 +405,49 @@ try {
     console.warn('Impossible de lancer le flush de la queue au démarrage', e);
 }
 
+// Configurer le provider pour forcer la sélection de compte
+provider.setCustomParameters({
+    prompt: 'select_account'
+});
+
 // Sur iOS/iPad, utiliser la persistance locale pour éviter les problèmes avec ITP
 if (DeviceInfo.isIOS || DeviceInfo.isIPad) {
     Logger.info('iOS/iPad détecté - Configuration de la persistance auth');
+    // Note: Firebase 10.x gère automatiquement la persistance
+    // mais on peut forcer des paramètres si nécessaire
 }
 
-// Vérifier les résultats de redirection au chargement (Google OAuth)
-supabase.auth.getSession().then(async ({ data }) => {
-    if (data.session && data.session.provider_token) {
-        Logger.info('Connexion Google par redirection réussie');
-    }
-}).catch((error) => {
-    Logger.error('Erreur lors de la récupération de la session', {
-        message: error.message
+// Vérifier les résultats de redirection au chargement
+getRedirectResult(auth)
+    .then(async (result) => {
+        if (result) {
+            Logger.info('Connexion Google par redirection réussie', { email: result.user.email });
+            // L'utilisateur vient de se connecter via redirect
+            // onAuthStateChanged se chargera du reste
+        }
+    })
+    .catch((error) => {
+        Logger.error('Erreur lors de la connexion Google par redirection', {
+            code: error.code,
+            message: error.message
+        });
+        
+            const authMsg = document.getElementById('auth-msg');
+        if (authMsg) {
+            authMsg.style.color = '#ff6b6b';
+            if (error.code === 'auth/popup-blocked') {
+                    authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Popups bloquées. Réessayez.';
+            } else if (error.code === 'auth/popup-closed-by-user') {
+                    authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Connexion annulée';
+            } else if (error.code === 'auth/cancelled-popup-request') {
+                    authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Connexion annulée';
+            } else if (error.code === 'auth/account-exists-with-different-credential') {
+                    authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Ce compte existe déjà avec une autre méthode de connexion';
+            } else {
+                    authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur de connexion: ' + escapeHtml(error.message);
+            }
+        }
     });
-    
-    const authMsg = document.getElementById('auth-msg');
-    if (authMsg) {
-        authMsg.style.color = '#ff6b6b';
-        authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur de connexion: ' + error.message;
-    }
-});
 
 // --- GESTION INSTANCE UNIQUE ---
 const SESSION_ID = Date.now() + '_' + Math.random().toString(36) + '_' + performance.now();
@@ -730,29 +612,24 @@ window.resetAccount = async () => {
         return;
     }
     
-    const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) {
-        console.error('Error getting user:', error);
-        return;
-    }
-    const user = data.user;
+    const user = auth.currentUser;
     if (!user) return;
     
     try {
-        await safeSetPlayerDoc(user.id, {
+        await safeSetPlayerDoc(user.uid, {
             collection: [],
-            packsbygen: {},
-            currentbooster: [],
-            boosterrevealedcards: [],
-            lastdrawtime: 0,
-            availablepacks: PACKS_PER_COOLDOWN
+            packsByGen: {},
+            currentBooster: [],
+            boosterRevealedCards: [],
+            lastDrawTime: 0,
+            availablePacks: PACKS_PER_COOLDOWN
         }, { merge: true });
         
         closePopup();
         window.showPopup("<img src='assets/icons/check.svg' class='icon-inline' alt='ok'> Compte réinitialisé", "Votre compte a été réinitialisé avec succès. Rechargez la page.");
         setTimeout(() => location.reload(), 2000);
     } catch (e) {
-        window.showPopup("Erreur", "Impossible de réinitialiser le compte: " + e.message);
+        window.showPopup("Erreur", "Impossible de réinitialiser le compte: " + escapeHtml(e.message));
     }
 };
 
@@ -765,34 +642,25 @@ window.deleteAccount = async () => {
         return;
     }
     
-    const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) {
-        console.error('Error getting user:', error);
-        return;
-    }
-    const user = data.user;
+    const user = auth.currentUser;
     if (!user) return;
     
     try {
-        // Supprimer les données Supabase (players et sessions)
-        await deletePlayerDoc(user.id);
-        await deleteSessionDoc(user.id);
+        // Supprimer les données Firestore
+        await deleteDoc(doc(db, "players", user.uid));
+        await deleteDoc(doc(db, "sessions", user.uid));
         
-        // Déconnecter l'utilisateur (Supabase ne permet pas de supprimer son propre compte via le client)
-        // L'admin devra supprimer le compte Auth depuis le dashboard
-        await supabase.auth.signOut();
+        // Supprimer le compte Firebase Auth
+        await user.delete();
         
         closePopup();
-        window.showPopup(
-            "<img src='assets/icons/check.svg' class='icon-inline' alt='ok'> Données supprimées",
-            "Vos données de jeu ont été supprimées de l'application. Votre compte d'authentification (utilisé pour vous connecter) n'est pas supprimé automatiquement : pour supprimer entièrement ce compte, contactez un administrateur."
-        );
-        setTimeout(() => location.reload(), 3000);
+        window.showPopup("<img src='assets/icons/check.svg' class='icon-inline' alt='ok'> Compte supprimé", "Votre compte a été supprimé avec succès.");
+        setTimeout(() => location.reload(), 2000);
     } catch (e) {
-        if (e.message && e.message.includes('session')) {
+        if (e.code === 'auth/requires-recent-login') {
             window.showPopup("Erreur", "Vous devez vous reconnecter récemment pour supprimer votre compte. Déconnectez-vous et reconnectez-vous, puis réessayez.");
         } else {
-            window.showPopup("Erreur", "Impossible de supprimer les données: " + e.message);
+            window.showPopup("Erreur", "Impossible de supprimer le compte: " + escapeHtml(e.message));
         }
     }
 };
@@ -802,29 +670,24 @@ window.updatePackQuantity = async () => {
     const select = document.getElementById('pack-quantity');
     const btn = document.getElementById('btn-draw');
     const quantity = parseInt(select.value) || 0; // Ensure quantity is a number
-    const { data, error } = await supabase.auth.getUser();
-    if (error) {
-        console.error('Error getting user:', error);
-        return;
-    }
-    const user = data?.user;
+    const user = auth.currentUser;
     const isAdmin = user && (user.email === ADMIN_EMAIL);
     
     // Vérifier si l'utilisateur a assez de packs
-    let availablepacks = PACKS_PER_COOLDOWN;
+    let availablePacks = PACKS_PER_COOLDOWN;
     if (user && !isAdmin && btn) {
         const genSelect = document.getElementById('gen-select');
         const selectedGen = genSelect.value;
         
         try {
-            const snap = await getPlayerDoc(user.id);
+            const snap = await getDoc(doc(db, "players", user.uid));
             if (snap.exists()) {
-                const packsbygen = snap.data().packsbygen || {};
-                const genData = packsbygen[selectedGen] || { availablepacks: PACKS_PER_COOLDOWN };
-                availablepacks = genData.availablepacks ?? PACKS_PER_COOLDOWN;
+                const packsByGen = snap.data().packsByGen || {};
+                const genData = packsByGen[selectedGen] || { availablePacks: PACKS_PER_COOLDOWN };
+                availablePacks = genData.availablePacks ?? PACKS_PER_COOLDOWN;
                 
                 // Désactiver le bouton si pas assez de packs, sinon le réactiver
-                if (availablepacks < quantity) {
+                if (availablePacks < quantity) {
                     btn.disabled = true;
                     btn.classList.add('disabled');
                 } else {
@@ -849,7 +712,7 @@ window.updatePackQuantity = async () => {
     // Mettre à jour l'affichage du nombre de packs disponibles
     const packsInfo = document.getElementById('packs-info');
     if (packsInfo && user && !isAdmin) {
-        packsInfo.textContent = `(${availablepacks}/${PACKS_PER_COOLDOWN} disponibles)`;
+        packsInfo.textContent = `(${availablePacks}/${PACKS_PER_COOLDOWN} disponibles)`;
     }
 };
 
@@ -897,14 +760,13 @@ function startAuthTimeout() {
         clearTimeout(authLoadingTimeout);
     }
     
-    authLoadingTimeout = setTimeout(async () => {
+    authLoadingTimeout = setTimeout(() => {
         const loader = document.getElementById('global-loader');
         if (loader && loader.style.display !== 'none') {
             Logger.error('Timeout du chargement - forçage de l\'affichage');
             loader.style.display = 'none';
             // Si pas d'utilisateur après timeout, afficher l'écran de connexion
-            const { data } = await supabase.auth.getUser();
-            if (!data.user) {
+            if (!auth.currentUser) {
                 document.getElementById('auth-overlay').style.display = 'flex';
                 window.showPopup("Erreur de chargement", "Le chargement a pris trop de temps. Veuillez vous reconnecter.");
             }
@@ -916,49 +778,22 @@ function startAuthTimeout() {
 // Démarrer le timeout au chargement de la page
 startAuthTimeout();
 
-supabase.auth.onAuthStateChange(async (event, session) => {
+onAuthStateChanged(auth, async (user) => {
     const loader = document.getElementById('global-loader');
     let isAdmin = false;
-
+    
     // Annuler le timeout si l'auth se résout
     if (authLoadingTimeout) {
         clearTimeout(authLoadingTimeout);
         authLoadingTimeout = null;
     }
     
-    // Gestion du flux de réinitialisation de mot de passe (via lien email)
-    if (event === 'PASSWORD_RECOVERY') {
-        if (loader) loader.style.display = 'none';
-        // Afficher l'overlay d'auth et une popup pour définir un nouveau mot de passe
-        const authOverlay = document.getElementById('auth-overlay');
-        if (authOverlay) authOverlay.style.display = 'flex';
-        try { 
-            showPasswordResetDialog(); 
-        } catch(e) { 
-            Logger.error('Erreur lors de l\'affichage du formulaire de réinitialisation', e);
-            window.showPopup('Erreur', 'Une erreur est survenue lors de l\'ouverture du formulaire de réinitialisation. Veuillez réessayer.');
-        }
-        // Ne pas continuer l'initialisation de l'app dans ce cas
-        return;
-    }
-    
-    const user = session?.user;
-
-    // Éviter les ré-initialisations lourdes en boucle
-    if (user && window._appInitialized) {
-        // Session déjà initialisée: faire des mises à jour légères si besoin
-        updateBellIcon();
-        if (loader) loader.style.display = 'none';
-        return;
-    }
-
     if (user) {
-        Logger.info('Utilisateur connecté', { email: user.email, _id: user.id });
-        window._appInitialized = true;
+        Logger.info('Utilisateur connecté', { email: user.email, _id: user.uid });
         
         try {
             // Vérifier l'instance unique
-            const canContinue = await startSessionMonitoring(user.id);
+            const canContinue = await startSessionMonitoring(user.uid);
             if (!canContinue) {
                 Logger.warn('Instance unique bloquée');
                 return;
@@ -1014,25 +849,24 @@ supabase.auth.onAuthStateChange(async (event, session) => {
 
             // 1. Charger la collection
             Logger.debug('Chargement collection utilisateur');
-            await fetchUserCollection(user.id);
+            await fetchUserCollection(user.uid);
             
             // 2. Vérifier si un booster est en cours d'ouverture
-            const snap = await getPlayerDoc(user.id);
-            const playerData = snap.data();
-            if (snap.exists() && playerData.currentbooster && playerData.currentbooster.length > 0) {
+            const snap = await getDoc(doc(db, "players", user.uid));
+            if (snap.exists() && snap.data().currentBooster && snap.data().currentBooster.length > 0) {
                 // Restaurer l'ouverture en cours
                 Logger.info('Restauration booster en cours');
-                tempBoosterCards = playerData.currentbooster;
-                const revealedCards = playerData.boosterrevealedcards || [];
+                tempBoosterCards = snap.data().currentBooster;
+                const revealedCards = snap.data().boosterRevealedCards || [];
                 openBoosterVisual(revealedCards);
             }
             
             // Vérifier les notifications admin
-            if (snap.exists() && playerData.admin_notification) {
-                const notif = playerData.admin_notification;
+            if (snap.exists() && snap.data().adminNotification) {
+                const notif = snap.data().adminNotification;
                 window.showPopup("Notification Admin", notif.message);
                 // Supprimer la notification après affichage (utiliser safe write)
-                await safeSetPlayerDoc(user.id, { admin_notification: null }, { merge: true });
+                await safeSetPlayerDoc(user.uid, { adminNotification: null }, { merge: true });
             }
             
             // 3. Charger le classeur (Gen par défaut)
@@ -1042,7 +876,7 @@ supabase.auth.onAuthStateChange(async (event, session) => {
             await changeGen(); 
 
             // 4. Vérifier le Cooldown
-            if (!isAdmin) await checkCooldown(user.id);
+            if (!isAdmin) await checkCooldown(user.uid);
             else enableBoosterButton(true);
 
             // Fin du chargement
@@ -1095,7 +929,7 @@ function escapeHtml(text) {
 }
 
 // --- RÉINITIALISATION DE MOT DE PASSE ---
-// Envoi d'un email de réinitialisation (sans serveur, via Supabase)
+// Envoi d'un email de réinitialisation via Firebase Auth
 window.resetPasswordEmail = async () => {
     const emailInput = document.getElementById('email');
     const authMsg = document.getElementById('auth-msg');
@@ -1109,14 +943,10 @@ window.resetPasswordEmail = async () => {
     }
     if (authMsg) {
         authMsg.style.color = '#4CAF50';
-        authMsg.innerHTML = '<img src="assets/icons/mail.svg" class="icon-inline" alt="mail"> <strong>Envoi en cours...</strong> Veuillez patienter';
+        authMsg.innerHTML = '<img src="assets/icons/info.svg" class="icon-inline" alt="mail"> <strong>Envoi en cours...</strong> Veuillez patienter';
     }
     try {
-        const { error } = await supabase.auth.resetPasswordForEmail(email, {
-            // Utilise l'URL actuelle comme redirection (doit être autorisée dans Supabase > Auth > URL de redirection)
-            redirectTo: window.location.origin + window.location.pathname
-        });
-        if (error) throw error;
+        await sendPasswordResetEmail(auth, email);
         if (authMsg) {
             authMsg.style.color = '#4CAF50';
             authMsg.innerHTML = '<img src="assets/icons/check.svg" class="icon-inline" alt="ok"> <strong>Email envoyé !</strong> Vérifiez votre boîte mail et cliquez sur le lien pour réinitialiser votre mot de passe.';
@@ -1124,81 +954,25 @@ window.resetPasswordEmail = async () => {
     } catch (e) {
         if (authMsg) {
             authMsg.style.color = '#ff6b6b';
-            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> <strong>Erreur d\'envoi :</strong> ' + escapeHtml(e.message || 'Impossible d\'envoyer le lien. Réessayez.');
+            const msg = e.code === 'auth/invalid-email'
+                ? 'Adresse email invalide'
+                : (e.message || "Impossible d'envoyer le lien. Réessayez.");
+            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> <strong>Erreur d\'envoi :</strong> ' + escapeHtml(msg);
         }
     }
 };
 
-// Affiche une popup pour saisir le nouveau mot de passe
-window.showPasswordResetDialog = () => {
-    const html = `
-        <div>
-            <label for="new-password" class="popup-label">Nouveau mot de passe</label>
-            <input type="password" id="new-password" minlength="6" placeholder="Nouveau mot de passe" class="reset-input">
-            <label for="new-password-confirm" class="popup-label reset-label">Confirmer le mot de passe</label>
-            <input type="password" id="new-password-confirm" minlength="6" placeholder="Confirmer" class="reset-input">
-            <div class="reset-actions">
-                <button class="btn-primary" onclick="submitNewPassword()"><img src="assets/icons/check.svg" class="icon-inline" alt="ok"> Mettre à jour</button>
-                <button class="btn-tertiary" onclick="closePopup()">Annuler</button>
-            </div>
-            <p id="reset-msg" class="auth-msg reset-msg"></p>
-        </div>
-    `;
-    window.showPopup('<img src="assets/icons/key-round.svg" class="icon-inline" alt="key"> RÉINITIALISATION', html);
-};
-
-// Soumettre le nouveau mot de passe à Supabase
-window.submitNewPassword = async () => {
-    const msgEl = document.getElementById('reset-msg');
-    const pass1 = (document.getElementById('new-password') || {}).value || '';
-    const pass2 = (document.getElementById('new-password-confirm') || {}).value || '';
-    if (!pass1 || pass1.length < 6) {
-        if (msgEl) {
-            msgEl.style.color = '#ff6b6b';
-            msgEl.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Mot de passe trop court (min. 6 caractères)';
-        }
-        return;
-    }
-    if (pass1 !== pass2) {
-        if (msgEl) {
-            msgEl.style.color = '#ff6b6b';
-            msgEl.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Les mots de passe ne correspondent pas';
-        }
-        return;
-    }
-    if (msgEl) {
-        msgEl.style.color = '#4CAF50';
-        msgEl.innerText = 'Mise à jour...';
-    }
-    try {
-        const { error } = await supabase.auth.updateUser({ password: pass1 });
-        if (error) throw error;
-        if (msgEl) {
-            msgEl.style.color = '#4CAF50';
-            msgEl.innerHTML = '<img src="assets/icons/check.svg" class="icon-inline" alt="ok"> <strong>Succès !</strong> Votre mot de passe a été mis à jour.';
-        }
-        // Fermer après brève pause pour montrer le message
-        setTimeout(() => { try { closePopup(); } catch(e){} }, 800);
-    } catch (e) {
-        if (msgEl) {
-            msgEl.style.color = '#ff6b6b';
-            msgEl.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur: ' + escapeHtml(e.message || 'Mise à jour impossible');
-        }
-    }
-};
-
-// Récupérer la collection depuis Supabase
+// Récupérer la collection depuis Firebase
 async function fetchUserCollection(_id) {
     try {
-        const snap = await getPlayerDoc(_id);
-        const playerData = snap.data();
+        const snap = await getDoc(doc(db, "players", _id));
         if (snap.exists()) {
-            userCollection = playerData.collection || [];
+            userCollection = snap.data().collection || [];
             const countEl = document.getElementById('card-count');
             if(countEl) countEl.innerText = userCollection.length;
             // Apply role class to the profile pill for per-role icon filters
             try {
-                const role = playerData.role || 'player';
+                const role = snap.data().role || 'player';
                 const userProfilePill = document.getElementById('user-profile-pill');
                 if (userProfilePill) {
                     userProfilePill.classList.remove('role-player','role-admin','role-vip');
@@ -1209,18 +983,17 @@ async function fetchUserCollection(_id) {
             // Mettre à jour l'affichage des points
             updatePointsDisplay();
         } else {
-            // Le compte n'existe pas -> Recréer automatiquement
+            // Le compte n'existe pas en Firestore -> Recréer automatiquement
             console.log("Document joueur inexistant, création...");
-            const { data } = await supabase.auth.getUser();
             await safeSetPlayerDoc(_id, {
-                email: data.user.email,
+                email: auth.currentUser.email,
                 collection: [],
-                packsbygen: {},
-                lastdrawtime: 0,
-                availablepacks: PACKS_PER_COOLDOWN,
+                packsByGen: {},
+                lastDrawTime: 0,
+                availablePacks: PACKS_PER_COOLDOWN,
                 role: 'player',
                 points: 0,
-                bonuspacks: 0
+                bonusPacks: 0
             }, { merge: true });
             userCollection = [];
             const countEl = document.getElementById('card-count');
@@ -1238,16 +1011,16 @@ async function fetchUserCollection(_id) {
     } catch (e) {
         console.error("Erreur chargement collection:", e);
         window.showPopup("Erreur", "Impossible de charger votre profil. Veuillez vous reconnecter.");
-        await supabase.auth.signOut();
+        await signOut(auth);
     }
 }
 
 // Fonction pour afficher les points et bonus packs
 async function updatePointsDisplay() {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     if (!user) return;
     
-    const snap = await getPlayerDoc(user.id);
+    const snap = await getDoc(doc(db, "players", user.uid));
     if (!snap.exists()) return;
     
     const data = snap.data();
@@ -1255,10 +1028,10 @@ async function updatePointsDisplay() {
     const currentGen = genSelect ? genSelect.value : 'gen7';
     
     // Récupérer les données de la génération active
-    const packsbygen = data.packsbygen || {};
-    const genData = packsbygen[currentGen] || { points: 0, bonuspacks: 0 };
+    const packsByGen = data.packsByGen || {};
+    const genData = packsByGen[currentGen] || { points: 0, bonusPacks: 0 };
     const points = genData.points || 0;
-    const bonuspacks = genData.bonuspacks || 0;
+    const bonusPacks = genData.bonusPacks || 0;
     // Seuil de points pour cet utilisateur (VIP = 20)
     const pointsForThisUser = (data.role === 'vip') ? 20 : POINTS_FOR_BONUS_PACK;
     // Mettre à jour la valeur des points
@@ -1281,17 +1054,17 @@ async function updatePointsDisplay() {
     const bonusBtnContent = document.querySelector('#bonus-packs-info .bonus-btn-content');
     
     if (bonusInfoEl && bonusCountEl) {
-        if (bonuspacks > 0) {
+        if (bonusPacks > 0) {
             bonusInfoEl.style.display = 'block';
-            bonusCountEl.textContent = bonuspacks;
+            bonusCountEl.textContent = bonusPacks;
 
             // Formuler correctement au singulier / pluriel pour le bouton
             // Exemples : "Utiliser votre booster bonus (1 disponible)" ou "Utiliser vos boosters bonus (2 disponibles)"
             if (bonusBtnContent) {
-                const pronoun = bonuspacks === 1 ? 'votre' : 'vos';
-                const noun = bonuspacks === 1 ? 'booster bonus' : 'boosters bonus';
-                const dispo = bonuspacks === 1 ? 'disponible' : 'disponibles';
-                const label = `${pronoun} ${noun} (${bonuspacks} ${dispo})`;
+                const pronoun = bonusPacks === 1 ? 'votre' : 'vos';
+                const noun = bonusPacks === 1 ? 'booster bonus' : 'boosters bonus';
+                const dispo = bonusPacks === 1 ? 'disponible' : 'disponibles';
+                const label = `${pronoun} ${noun} (${bonusPacks} ${dispo})`;
                 // Rebuild content keeping the icon and same classes
                 bonusBtnContent.innerHTML = `
                     <img src="assets/icons/gift.svg" class="title-icon" alt="gift">
@@ -1300,7 +1073,7 @@ async function updatePointsDisplay() {
             }
 
             if (bonusPluralEl) {
-                bonusPluralEl.textContent = bonuspacks > 1 ? 's' : '';
+                bonusPluralEl.textContent = bonusPacks > 1 ? 's' : '';
             }
         } else {
             bonusInfoEl.style.display = 'none';
@@ -1310,10 +1083,10 @@ async function updatePointsDisplay() {
 
 // Fonction pour utiliser un bonus pack
 window.useBonusPack = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     if (!user) return;
     
-    const snap = await getPlayerDoc(user.id);
+    const snap = await getDoc(doc(db, "players", user.uid));
     if (!snap.exists()) return;
     
     const data = snap.data();
@@ -1321,41 +1094,41 @@ window.useBonusPack = async () => {
     const currentGen = genSelect ? genSelect.value : 'gen7';
     
     // Récupérer les données de la génération active
-    const packsbygen = data.packsbygen || {};
-    const genData = packsbygen[currentGen] || { points: 0, bonuspacks: 0 };
-    const bonuspacks = genData.bonuspacks || 0;
+    const packsByGen = data.packsByGen || {};
+    const genData = packsByGen[currentGen] || { points: 0, bonusPacks: 0 };
+    const bonusPacks = genData.bonusPacks || 0;
     
-    if (bonuspacks <= 0) {
+    if (bonusPacks <= 0) {
         window.showPopup("Pas de bonus", "Vous n'avez pas de booster bonus disponible pour cette génération.");
         return;
     }
     // Ouvrir autant de boosters que de boosters bonus accumulés
     // drawCard gère la consommation des bonus quand on passe { isBonus: true }
-    await drawCard(bonuspacks, { isBonus: true });
+    await drawCard(bonusPacks, { isBonus: true });
 }
 
 // Fonction pour ouvrir la boutique
 window.openShop = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     if (!user) return;
     
-    const snap = await getPlayerDoc(user.id);
+    const snap = await getDoc(doc(db, "players", user.uid));
     if (!snap.exists()) return;
     
     const data = snap.data();
     const genSelect = document.getElementById('gen-select');
     const currentGen = genSelect ? genSelect.value : 'gen7';
-    const packsbygen = data.packsbygen || {};
-    const genData = packsbygen[currentGen] || { points: 0, bonuspacks: 0 };
+    const packsByGen = data.packsByGen || {};
+    const genData = packsByGen[currentGen] || { points: 0, bonusPacks: 0 };
     const points = genData.points || 0;
-    const bonuspacks = genData.bonuspacks || 0;
+    const bonusPacks = genData.bonusPacks || 0;
     
     const shopHtml = `
         <div style="text-align: center;">
             <div style="font-size: 3rem; margin: 20px 0;"><img src="assets/icons/gift.svg" class="icon-inline" alt="gift"></div>
                 <div style="font-size: 1.2rem; margin-bottom: 20px;">
                 <strong>Vos points :</strong> ${points}/${pointsForThisUser}<br>
-                <strong>Boosters bonus disponibles :</strong> ${bonuspacks}
+                <strong>Boosters bonus disponibles :</strong> ${bonusPacks}
             </div>
             <div style="background: rgba(0,0,0,0.3); padding: 15px; border-radius: 10px; margin: 20px 0;">
                 <p style="margin: 10px 0;"><img src="assets/icons/gem.svg" class="icon-inline" alt="points"> Chaque carte obtenue vous donne <strong>${POINTS_PER_CARD} point</strong></p>
@@ -1369,9 +1142,9 @@ window.openShop = async () => {
                 </div>
                 <p style="color: #ccc; font-size: 0.9rem;">${points} / ${pointsForThisUser} points</p>
             </div>
-            ${bonuspacks > 0 ? `
+            ${bonusPacks > 0 ? `
                 <button onclick="closePopup(); useBonusPack();" class="btn-primary" style="width: 100%; padding: 15px; margin-top: 20px; font-size: 1.1rem;">
-                    <img src="assets/icons/gift.svg" class="icon-inline" alt="gift"> Utiliser un booster bonus (${bonuspacks} disponible${bonuspacks > 1 ? 's' : ''})
+                    <img src="assets/icons/gift.svg" class="icon-inline" alt="gift"> Utiliser un booster bonus (${bonusPacks} disponible${bonusPacks > 1 ? 's' : ''})
                 </button>
             ` : `
                 <p style="color: #999; margin-top: 20px;">Collectionnez plus de cartes pour gagner des boosters bonus !</p>
@@ -1403,9 +1176,9 @@ window.changeGen = async () => {
     currentGenData = []; // Reset des données locales
     
     // Vérifier le cooldown de cette génération
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     if (user && user.email !== ADMIN_EMAIL) {
-        await checkCooldown(user.id);
+        await checkCooldown(user.uid);
     }
     
     // Mettre à jour la disponibilité du bouton selon la quantité sélectionnée
@@ -1757,11 +1530,11 @@ function createCardElement(card, quantity = 1, cardNumber = null, totalCards = n
 
 // --- OUVERTURE DE BOOSTER ---
 window.drawCard = async (overridePackQuantity = null, options = {}) => {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     if (!user) return;
     const isAdmin = (user.email === ADMIN_EMAIL);
     // Récupérer le rôle/utilisateur (utile pour VIP)
-    const userSnapForDraw = await getPlayerDoc(user.id);
+    const userSnapForDraw = await getDoc(doc(db, "players", user.uid));
     const userRoleForDraw = userSnapForDraw && userSnapForDraw.exists() ? userSnapForDraw.data().role : null;
     const isVip = userRoleForDraw === 'vip';
     const btn = document.getElementById('btn-draw');
@@ -1784,14 +1557,14 @@ window.drawCard = async (overridePackQuantity = null, options = {}) => {
     // Vérifier si l'utilisateur a assez de packs disponibles (sauf en bonus-mode)
     const isBonus = !!options.isBonus;
     if (!isAdmin && !isBonus) {
-        const snap = await getPlayerDoc(user.id);
+        const snap = await getDoc(doc(db, "players", user.uid));
         if (snap.exists()) {
-            const packsbygen = snap.data().packsbygen || {};
-            const genData = packsbygen[selectedGen] || { availablepacks: PACKS_PER_COOLDOWN };
-            const availablepacks = genData.availablepacks ?? PACKS_PER_COOLDOWN;
+            const packsByGen = snap.data().packsByGen || {};
+            const genData = packsByGen[selectedGen] || { availablePacks: PACKS_PER_COOLDOWN };
+            const availablePacks = genData.availablePacks ?? PACKS_PER_COOLDOWN;
             
-            if (availablepacks < packQuantity) {
-                window.showPopup("Pas assez de packs", `Vous voulez ouvrir ${packQuantity} pack(s) mais vous n'en avez que ${availablepacks} disponible(s) pour cette génération.`);
+            if (availablePacks < packQuantity) {
+                window.showPopup("Pas assez de packs", `Vous voulez ouvrir ${packQuantity} pack(s) mais vous n'en avez que ${availablePacks} disponible(s) pour cette génération.`);
                 return;
             }
         }
@@ -1869,22 +1642,22 @@ window.drawCard = async (overridePackQuantity = null, options = {}) => {
 
         // Sauvegarde Firebase
         const updateData = { 
-            currentbooster: tempBoosterCards, // Sauvegarde de l'ouverture en cours
-            boosterrevealedcards: [] // Aucune carte révélée au départ
+            currentBooster: tempBoosterCards, // Sauvegarde de l'ouverture en cours
+            boosterRevealedCards: [] // Aucune carte révélée au départ
         };
         
         // Récupérer les données actuelles une seule fois
-        const currentSnap = await getPlayerDoc(user.id);
+        const currentSnap = await getDoc(doc(db, "players", user.uid));
         const currentData = currentSnap.exists() ? currentSnap.data() : {};
-        const packsbygen = currentData.packsbygen || {};
-        const genData = packsbygen[selectedGen] || { availablepacks: PACKS_PER_COOLDOWN, lastdrawtime: 0, points: 0, bonuspacks: 0 };
+        const packsByGen = currentData.packsByGen || {};
+        const genData = packsByGen[selectedGen] || { availablePacks: PACKS_PER_COOLDOWN, lastDrawTime: 0, points: 0, bonusPacks: 0 };
         
         // Si ce n'est pas un bonus, on décrémente les packs disponibles (sauf admin)
         if (!isAdmin && !isBonus) {
-            let availablepacks = genData.availablepacks ?? PACKS_PER_COOLDOWN;
-            availablepacks = Math.max(0, availablepacks - packQuantity);
-            genData.availablepacks = availablepacks;
-            genData.lastdrawtime = Date.now();
+            let availablePacks = genData.availablePacks ?? PACKS_PER_COOLDOWN;
+            availablePacks = Math.max(0, availablePacks - packQuantity);
+            genData.availablePacks = availablePacks;
+            genData.lastDrawTime = Date.now();
         }
         
         // Calculer les points gagnés
@@ -1892,7 +1665,7 @@ window.drawCard = async (overridePackQuantity = null, options = {}) => {
         const pointsGained = cardsCount * POINTS_PER_CARD;
         
         const currentPoints = genData.points || 0;
-        const currentBonusPacks = genData.bonuspacks || 0;
+        const currentBonusPacks = genData.bonusPacks || 0;
         
         // Si on utilise des boosters bonus, soustraire la quantité utilisée avant de calculer les gains
         let startingBonusPacks = currentBonusPacks;
@@ -1906,17 +1679,17 @@ window.drawCard = async (overridePackQuantity = null, options = {}) => {
         const earnedBonusPacks = Math.floor(totalPoints / pointsForThisUser);
         const remainingPoints = totalPoints % pointsForThisUser;
         
-        // Mettre à jour les données de cette génération (conserve availablepacks et lastdrawtime)
-        packsbygen[selectedGen] = {
+        // Mettre à jour les données de cette génération (conserve availablePacks et lastDrawTime)
+        packsByGen[selectedGen] = {
             ...genData,
             points: remainingPoints,
-            bonuspacks: startingBonusPacks + earnedBonusPacks
+            bonusPacks: startingBonusPacks + earnedBonusPacks
         };
         
-        updateData.packsbygen = packsbygen;
+        updateData.packsByGen = packsByGen;
         
         // Utiliser safeSetPlayerDoc pour gérer les erreurs de quota et mettre en file si nécessaire
-        await safeSetPlayerDoc(user.id, updateData, { merge: true });
+        await safeSetPlayerDoc(user.uid, updateData, { merge: true });
 
         // Ajout à la collection locale
         userCollection.push(...tempBoosterCards);
@@ -1934,15 +1707,15 @@ window.drawCard = async (overridePackQuantity = null, options = {}) => {
         // Gestion Timer
         if (!isAdmin) {
             // Si plus de packs disponibles pour cette génération, démarrer le timer
-            const snap = await getPlayerDoc(user.id);
+            const snap = await getDoc(doc(db, "players", user.uid));
             if (snap.exists()) {
-                const packsbygen = snap.data().packsbygen || {};
-                const genData = packsbygen[selectedGen] || { availablepacks: 0 };
-                const availablepacks = genData.availablepacks ?? 0;
+                const packsByGen = snap.data().packsByGen || {};
+                const genData = packsByGen[selectedGen] || { availablePacks: 0 };
+                const availablePacks = genData.availablePacks ?? 0;
                 
-                if (availablepacks === 0) {
+                if (availablePacks === 0) {
                     const cooldownMins = isVip ? VIP_COOLDOWN_MINUTES : COOLDOWN_MINUTES;
-                    startTimer(cooldownMins * 60 * 1000, user.id);
+                    startTimer(cooldownMins * 60 * 1000, user.uid);
                 }
             }
         } else { 
@@ -1951,7 +1724,7 @@ window.drawCard = async (overridePackQuantity = null, options = {}) => {
         }
 
     } catch (e) {
-        window.showPopup("Erreur", e.message);
+        window.showPopup("Erreur", escapeHtml(e.message));
         btn.disabled = false;
         btn.innerHTML = '<div class="booster-content">OUVRIR UN BOOSTER</div>';
     }
@@ -2062,10 +1835,10 @@ function openBoosterVisual(alreadyRevealed = []) {
                 
                 // Sauvegarder la carte révélée en buffer et planifier un flush (debounced)
                 alreadyRevealed.push(index);
-                const { data: { user } } = await supabase.auth.getUser();
+                const user = auth.currentUser;
                 if (user) {
                     _pendingRevealed = _pendingRevealed ? _pendingRevealed.concat(index) : [index];
-                    _scheduleSaveRevealed(user.id);
+                    _scheduleSaveRevealed(user.uid);
                 }
                 
                 // Si tout est révélé, on montre le bouton OK
@@ -2110,7 +1883,7 @@ window.revealAllCards = async () => {
     const flipCards = document.querySelectorAll('.flip-card:not(.flipped)');
     const revealBtn = document.getElementById('reveal-all-btn');
     if (revealBtn) revealBtn.style.display = 'none';
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     
     flipCards.forEach((card, index) => {
         setTimeout(() => {
@@ -2125,7 +1898,7 @@ window.revealAllCards = async () => {
             // push into pending buffer and flush quickly
             _pendingRevealed = allIndices;
             // force immediate flush
-            await _flushPendingRevealed(user.id);
+            await _flushPendingRevealed(user.uid);
         } catch (e) {
             console.error("Erreur sauvegarde révélation complète:", e);
         }
@@ -2153,11 +1926,11 @@ window.closeBooster = async () => {
     await new Promise(resolve => setTimeout(resolve, BOOSTER_DELAY_SECONDS * 1000));
     
     // Nettoyer les données de booster en cours dans Firestore
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     if (user) {
         try {
             // Ensure any pending revealed indices are flushed before clearing
-            await _flushPendingRevealed(user.id);
+            await _flushPendingRevealed(user.uid);
 
             // Ajouter les cartes ouvertes à la collection en une seule écriture
             // (réduit les écritures fréquentes qui causaient des erreurs de quota)
@@ -2165,13 +1938,13 @@ window.closeBooster = async () => {
                 if (Array.isArray(tempBoosterCards) && tempBoosterCards.length > 0) {
                     try {
                         // Try immediate write first
-                        await arrayUnionUpdate(user.id, 'collection', tempBoosterCards);
+                        await setDoc(doc(db, 'players', user.uid), { collection: arrayUnion(...tempBoosterCards) }, { merge: true });
                     } catch (e) {
                         const isQuota = (e && e.code && e.code === 'resource-exhausted') || (e && typeof e.message === 'string' && e.message.toLowerCase().includes('quota'));
                         if (isQuota) {
                             // Fallback: enqueue a merged add-to-collection operation
-                            console.warn('Quota lors de l\'ajout à la collection — mise en file (addToCollection)', { _id: user.id, count: tempBoosterCards.length });
-                            _enqueueCollectionAdd(user.id, tempBoosterCards);
+                            console.warn('Quota lors de l\'ajout à la collection — mise en file (addToCollection)', { _id: user.uid, count: tempBoosterCards.length });
+                            _enqueueCollectionAdd(user.uid, tempBoosterCards);
                         } else {
                             console.error("Erreur ajout collection à la fermeture du booster:", e);
                         }
@@ -2182,9 +1955,9 @@ window.closeBooster = async () => {
             }
 
             // Nettoyer l'état du booster en cours dans Firestore
-            await safeSetPlayerDoc(user.id, {
-                currentbooster: [],
-                boosterrevealedcards: []
+            await safeSetPlayerDoc(user.uid, {
+                currentBooster: [],
+                boosterRevealedCards: []
             }, { merge: true });
         } catch (e) {
             console.error("Erreur nettoyage booster:", e);
@@ -2199,7 +1972,7 @@ window.closeBooster = async () => {
             btn.innerHTML = '<div class="booster-content">OUVRIR UN BOOSTER</div>';
         } else {
             // Vérifier les packs disponibles pour les joueurs normaux
-            await checkCooldown(user.id);
+            await checkCooldown(user.uid);
         }
     }
     
@@ -2214,15 +1987,14 @@ window.closeBooster = async () => {
 
     // Recharger le binder pour montrer les nouvelles cartes
     renderBinder();
-    
+
     // Afficher le popup de bonus packs si des packs ont été gagnés durant cette ouverture
-    if (window._earnedBonusPacksThisOpen && window._earnedBonusPacksThisOpen > 0) {
+    if (window._earnedBonusPacksThisOpen > 0) {
         const earnedCount = window._earnedBonusPacksThisOpen;
-        window._earnedBonusPacksThisOpen = 0; // Reset pour la prochaine fois
-        
+        window._earnedBonusPacksThisOpen = 0;
         const bonusText = earnedCount === 1 ? 'booster bonus' : 'boosters bonus';
         window.showPopup(
-            "🎁 Booster Bonus!",
+            "<img src='assets/icons/gift.svg' class='icon-inline' alt='gift'> Booster Bonus!",
             `Félicitations ! Vous avez gagné ${earnedCount} ${bonusText} avec vos points !`
         );
     }
@@ -2230,14 +2002,14 @@ window.closeBooster = async () => {
 
 // --- COOLDOWN PAR GÉNÉRATION ---
 // Helper pour régénérer les packs d'une génération
-async function regeneratePacksForGen(_id, currentGen, packsbygen) {
-    packsbygen[currentGen] = {
-        availablepacks: PACKS_PER_COOLDOWN,
-        lastdrawtime: 0
+async function regeneratePacksForGen(_id, currentGen, packsByGen) {
+    packsByGen[currentGen] = {
+        availablePacks: PACKS_PER_COOLDOWN,
+        lastDrawTime: 0
     };
     
     await safeSetPlayerDoc(_id, { 
-        packsbygen: packsbygen
+        packsByGen: packsByGen
     }, { merge: true });
     
     return PACKS_PER_COOLDOWN;
@@ -2247,26 +2019,26 @@ async function checkCooldown(_id) {
     const genSelect = document.getElementById('gen-select');
     const currentGen = genSelect ? genSelect.value : 'gen7';
     
-    const snap = await getPlayerDoc(_id);
+    const snap = await getDoc(doc(db, "players", _id));
     if (snap.exists()) {
         const data = snap.data();
-        const packsbygen = data.packsbygen || {};
-        const genData = packsbygen[currentGen] || { availablepacks: PACKS_PER_COOLDOWN, lastdrawtime: 0 };
+        const packsByGen = data.packsByGen || {};
+        const genData = packsByGen[currentGen] || { availablePacks: PACKS_PER_COOLDOWN, lastDrawTime: 0 };
         
-        let availablepacks = genData.availablepacks ?? PACKS_PER_COOLDOWN;
-        const lastDraw = genData.lastdrawtime || 0;
+        let availablePacks = genData.availablePacks ?? PACKS_PER_COOLDOWN;
+        const lastDraw = genData.lastDrawTime || 0;
         
         const diff = Date.now() - lastDraw;
         const cooldownMinutesForUser = (data.role === 'vip') ? VIP_COOLDOWN_MINUTES : COOLDOWN_MINUTES;
         const cooldownMs = cooldownMinutesForUser * 60 * 1000;
         
         // Si le cooldown est passé ET qu'il n'y a plus de packs, régénérer TOUS les packs
-        const wasZero = availablepacks <= 0;
+        const wasZero = availablePacks <= 0;
         if (wasZero && diff >= cooldownMs) {
-            availablepacks = await regeneratePacksForGen(_id, currentGen, packsbygen);
+            availablePacks = await regeneratePacksForGen(_id, currentGen, packsByGen);
         }
         
-        if (availablepacks > 0) {
+        if (availablePacks > 0) {
             enableBoosterButton(true);
             // Vérifier si on peut ouvrir le nombre de packs sélectionné
             await updatePackQuantity();
@@ -2279,9 +2051,9 @@ async function checkCooldown(_id) {
             } else {
                 // Si le temps est déjà passé mais qu'on arrive ici, forcer la régénération
                 // (Ne devrait normalement pas arriver grâce au check ci-dessus)
-                availablepacks = await regeneratePacksForGen(_id, currentGen, packsbygen);
+                availablePacks = await regeneratePacksForGen(_id, currentGen, packsByGen);
                 await updatePackQuantity();
-                updatePacksDisplay(availablepacks, true);
+                updatePacksDisplay(availablePacks, true);
                 enableBoosterButton(true);
             }
         }
@@ -2407,10 +2179,10 @@ window.requestNotification = async () => {
             Logger.info('Permission de notification accordée');
             
             // Save notification preference to user profile
-            const { data: { user } } = await supabase.auth.getUser();
+            const user = auth.currentUser;
             if (user) {
                 try {
-                    await safeSetPlayerDoc(user.id, { notifications_enabled: true }, { merge: true });
+                    await safeSetPlayerDoc(user.uid, { notificationsEnabled: true }, { merge: true });
                 } catch (error) {
                     Logger.error('Erreur lors de la sauvegarde de la préférence de notification', error);
                 }
@@ -2456,20 +2228,19 @@ function updateBellIcon() {
 
 // Basculer la préférence de notifications utilisateur (BDD)
 window.toggleNotifications = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     if (!user) {
         window.showPopup('Erreur', "Connectez-vous pour gérer les notifications.");
         return;
     }
 
     try {
-        const snap = await getPlayerDoc(user.id);
-        const playerData = snap.data();
-        const current = snap.exists() ? (playerData.notifications_enabled || false) : false;
+        const snap = await getDoc(doc(db, 'players', user.uid));
+        const current = snap.exists() ? (snap.data().notificationsEnabled || false) : false;
 
         if (current) {
             // Désactiver
-            await safeSetPlayerDoc(user.id, { notifications_enabled: false }, { merge: true });
+            await safeSetPlayerDoc(user.uid, { notificationsEnabled: false }, { merge: true });
             updateBellIcon();
             window.showPopup('Notifications', 'Notifications désactivées.');
         } else {
@@ -2486,27 +2257,61 @@ window.toggleNotifications = async () => {
 window.googleLogin = async () => {
     const authMsg = document.getElementById('auth-msg');
     
+    // Sur iOS (iPhone/iPod/old iPads) ou modern iPad ou Safari, utiliser redirect car popups souvent bloquées
+    // Note: isIOS catches old iPads, isIPad catches modern iPads reporting as MacIntel
+    const shouldUseRedirect = DeviceInfo.isIOS || DeviceInfo.isIPad || DeviceInfo.isSafari;
+    
     try {
         authMsg.innerText = 'Connexion en cours...';
         authMsg.style.color = '#4CAF50';
         
-        Logger.info('Connexion Google avec Supabase');
-        const { data, error } = await supabase.auth.signInWithOAuth({
-            provider: 'google',
-            options: {
-                redirectTo: window.location.origin + window.location.pathname
-            }
-        });
+        if (shouldUseRedirect) {
+            Logger.info('Utilisation de redirect pour iOS/iPad/Safari');
+            await signInWithRedirect(auth, provider);
+            // La page va se recharger, pas besoin de faire quoi que ce soit d'autre
+            return;
+        }
         
-        if (error) throw error;
-        
-        Logger.info('Connexion Google réussie');
+        Logger.info('Tentative de connexion Google via popup');
+        await signInWithPopup(auth, provider);
+        Logger.info('Connexion Google via popup réussie');
         authMsg.innerText = '';
         
     } catch(e) {
-        Logger.error('Erreur de connexion Google', { message: e.message });
-        authMsg.style.color = '#ff6b6b';
-        authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur: ' + e.message;
+        Logger.warn('Erreur popup Google, tentative de redirection', { 
+            code: e.code, 
+            message: e.message 
+        });
+        
+        // Si popup bloquée ou fermée, utiliser redirect
+        if (e.code === 'auth/popup-blocked' || 
+            e.code === 'auth/popup-closed-by-user' || 
+            e.code === 'auth/cancelled-popup-request') {
+            
+            Logger.info('Utilisation de la méthode de redirection');
+            authMsg.innerText = 'Redirection vers Google...';
+            authMsg.style.color = '#4CAF50';
+            
+            try {
+                await signInWithRedirect(auth, provider);
+            } catch(redirectError) {
+                Logger.error('Erreur lors de la redirection Google', redirectError);
+                authMsg.style.color = '#ff6b6b';
+                authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur de connexion: ' + escapeHtml(redirectError.message);
+            }
+        } else {
+            // Autre type d'erreur
+            Logger.error('Erreur de connexion Google', { code: e.code, message: e.message });
+            authMsg.style.color = '#ff6b6b';
+            
+            if (e.code === 'auth/account-exists-with-different-credential') {
+                authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Ce compte existe déjà avec une autre méthode';
+            } else if (e.code === 'auth/network-request-failed') {
+                authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur réseau. Vérifiez votre connexion.';
+            } else {
+                authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur: ' + escapeHtml(e.message);
+            }
+        }
     }
 };
 window.signUp = async () => {
@@ -2528,41 +2333,18 @@ window.signUp = async () => {
     authMsg.style.color = '#4CAF50';
     
     try {
-        const { data, error } = await supabase.auth.signUp({
-            email: email,
-            password: password,
-            options: {
-                emailRedirectTo: window.location.origin + window.location.pathname
-            }
-        });
-        
-        if (error) throw error;
-        
-        // Create player record
-        if (data.user) {
-            await setPlayerDoc(data.user.id, {
-                email: email,
-                collection: [],
-                packsbygen: {},
-                lastdrawtime: 0,
-                availablepacks: PACKS_PER_COOLDOWN,
-                role: 'player',
-                points: 0,
-                bonuspacks: 0
-            });
-        }
-        
+        await authUser(createUserWithEmailAndPassword(auth, email, password));
         authMsg.innerText = '';
     } catch(e) {
         authMsg.style.color = '#ff6b6b';
-        if (e.message.includes('already registered')) {
+        if (e.code === 'auth/email-already-in-use') {
             authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Cette adresse email est déjà utilisée';
-        } else if (e.message.includes('invalid')) {
+        } else if (e.code === 'auth/invalid-email') {
             authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Adresse email invalide';
-        } else if (e.message.includes('password')) {
+        } else if (e.code === 'auth/weak-password') {
             authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Mot de passe trop faible';
         } else {
-            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur : ' + e.message;
+            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur : ' + escapeHtml(e.message);
         }
     }
 };
@@ -2581,27 +2363,24 @@ window.signIn = async () => {
     authMsg.style.color = '#4CAF50';
     
     try {
-        const { error } = await supabase.auth.signInWithPassword({
-            email: email,
-            password: password
-        });
-        
-        if (error) throw error;
+        await signInWithEmailAndPassword(auth, email, password);
         authMsg.innerText = '';
     } catch(e) {
         authMsg.style.color = '#ff6b6b';
-        const msg = (e && e.message) ? e.message : '';
-        const status = e && (e.status || e.code);
-        if (msg.includes('Invalid login credentials') || msg.includes('invalid_credentials') || status === 400) {
-            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> <strong>Échec de connexion :</strong> Email ou mot de passe incorrect. Vérifiez vos identifiants.';
-        } else if (msg.includes('Email not confirmed')) {
-            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Veuillez confirmer votre email';
+        if (e.code === 'auth/user-not-found') {
+            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Aucun compte trouvé avec cet email';
+        } else if (e.code === 'auth/wrong-password') {
+            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Mot de passe incorrect';
+        } else if (e.code === 'auth/invalid-email') {
+            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Adresse email invalide';
+        } else if (e.code === 'auth/invalid-credential') {
+            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Email ou mot de passe incorrect';
         } else {
-            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur : ' + escapeHtml(msg);
+            authMsg.innerHTML = '<img src="assets/icons/triangle-alert.svg" class="icon-inline" alt="warn"> Erreur : ' + escapeHtml(e.message);
         }
     }
 };
-window.logout = () => supabase.auth.signOut();
+window.logout = () => signOut(auth);
 
 // Toggle password visibility (button is non-tabbable via tabindex="-1")
 window.togglePasswordVisibility = (btn) => {
@@ -2621,3 +2400,25 @@ window.togglePasswordVisibility = (btn) => {
         // silent
     }
 };
+
+async function authUser(promise) {
+    try {
+        const res = await promise;
+        const ref = doc(db, "players", res.user.uid);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+            await safeSetPlayerDoc(res.user.uid, {
+                email: res.user.email,
+                collection: [],
+                packsByGen: {},
+                lastDrawTime: 0,
+                availablePacks: PACKS_PER_COOLDOWN,
+                points: 0,
+                bonusPacks: 0
+            }, { merge: true });
+        }
+    } catch (e) {
+        console.error('Auth error:', e);
+        throw e; // Propager l'erreur pour qu'elle soit gérée par signUp
+    }
+}
