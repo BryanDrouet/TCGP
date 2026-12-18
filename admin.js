@@ -1,7 +1,26 @@
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_CONFIG } from './supabase-config.js';
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+import { getFirestore, doc, updateDoc, collection, getDocs, deleteDoc, getDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
-const supabase = createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.anonKey);
+const firebaseConfig = {
+    apiKey: "AIzaSyBdtS508E3KBTZHfOTb7kl-XDc9vVn3oZI",
+    authDomain: "tcgp-27e34.firebaseapp.com",
+    projectId: "tcgp-27e34",
+    storageBucket: "tcgp-27e34.firebasestorage.app",
+    messagingSenderId: "7412987658",
+    appId: "1:7412987658:web:87f0a63b9b7c95548bacf3"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+// Échappement HTML (prévient XSS dans les messages et les données affichées)
+function escapeHtml(text) {
+    if (!text) return '';
+    const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+    return String(text).replace(/[&<>"']/g, char => map[char]);
+}
 
 window.showPopup = (title, msg) => {
     const titleEl = document.getElementById('popup-title');
@@ -16,18 +35,12 @@ window.showPopup = (title, msg) => {
 };
 window.closePopup = () => { document.getElementById('custom-popup-overlay').style.display = 'none'; };
 
-// VÉRIFICATION VIA BDD
-supabase.auth.onAuthStateChange(async (event, session) => {
+// VÉRIFICATION VIA BDD (Plus via email)
+onAuthStateChanged(auth, async (user) => {
     const loader = document.getElementById('global-loader');
-    const user = session?.user;
     if (user) {
-        const { data } = await supabase
-            .from('players')
-            .select('role')
-            .eq('_id', user.id)
-            .single();
-            
-        if (data && data.role === 'admin') {
+        const snap = await getDoc(doc(db, "players", user.uid));
+        if (snap.exists() && snap.data().role === 'admin') {
             loader.style.display = 'none';
             loadAllPlayers();
         } else {
@@ -43,17 +56,12 @@ window.loadAllPlayers = async () => {
     list.innerHTML = '<tr><td colspan="5">Chargement...</td></tr>';
 
     try {
-        const { data: players, error } = await supabase
-            .from('players')
-            .select('*')
-            .order('created_at', { ascending: false });
-            
-        if (error) throw error;
-        
+        const querySnapshot = await getDocs(collection(db, "players"));
         list.innerHTML = '';
         
-        players.forEach((player) => {
-            const role = player.role || 'player';
+        querySnapshot.forEach((docSnap) => {
+            const data = docSnap.data();
+            const role = data.role || 'player';
             let roleColor = '#ccc';
             let roleIcon = '<img src="assets/icons/user.svg" class="title-icon" alt="user">';
             if (role === 'admin') {
@@ -66,22 +74,22 @@ window.loadAllPlayers = async () => {
 
             const tr = document.createElement('tr');
                 let actions = `
-                <button onclick="resetCooldown('${player._id}', '${player.email}')" class="btn-action btn-cooldown"><img src="assets/icons/hourglass.svg" class="title-icon" alt="hourglass"> Reset</button>
-                <button onclick="resetPlayer('${player._id}', '${player.email}')" class="btn-action btn-reset"><img src="assets/icons/triangle-alert.svg" class="title-icon" alt="warn"> Deck</button>
-                <button onclick="deleteAccount('${player._id}', '${player.email}')" class="btn-action btn-delete"><img src="assets/icons/x.svg" class="title-icon" alt="del"> DEL</button>
+                <button onclick="resetCooldown('${docSnap.id}', '${data.email}')" class="btn-action btn-cooldown"><img src="assets/icons/hourglass.svg" class="title-icon" alt="hourglass"> Reset</button>
+                <button onclick="resetPlayer('${docSnap.id}', '${data.email}')" class="btn-action btn-reset"><img src="assets/icons/triangle-alert.svg" class="title-icon" alt="warn"> Deck</button>
+                <button onclick="deleteAccount('${docSnap.id}', '${data.email}')" class="btn-action btn-delete"><img src="assets/icons/x.svg" class="title-icon" alt="del"> DEL</button>
             `;
             // Afficher le bouton rôle seulement si ce n'est pas un admin
             if (role !== 'admin') {
                 let roleButtonEmoji = role === 'vip' ? '<img src="assets/icons/arrow-down-from-line.svg" class="title-icon" alt="down">' : '<img src="assets/icons/arrow-up-from-line.svg" class="title-icon" alt="up">';
                 let roleButtonLabel = role === 'vip' ? 'Rétrograder' : 'VIP';
-                actions = `<button onclick="toggleRole('${player._id}', '${role}')" class="btn-action btn-role" style="background:#8e44ad">${roleButtonEmoji} ${roleButtonLabel}</button>` + actions;
+                actions = `<button onclick="toggleRole('${docSnap.id}', '${role}')" class="btn-action btn-role" style="background:#8e44ad">${roleButtonEmoji} ${roleButtonLabel}</button>` + actions;
             }
             tr.innerHTML = `
-                <td><strong>${player.email}</strong></td>
+                <td><strong>${escapeHtml(data.email)}</strong></td>
                 <td>
                     <div class="col-role role-${role}" style="color:${roleColor}; font-weight:bold;">${roleIcon} ${role.toUpperCase()}</div>
                 </td>
-                <td><span class="user-pill">${player.collection ? player.collection.length : 0}</span></td>
+                <td><span class="user-pill">${data.collection ? data.collection.length : 0}</span></td>
                 <td>
                     <div class="col-actions">
                         ${actions}
@@ -89,10 +97,7 @@ window.loadAllPlayers = async () => {
                 </td>`;
             list.appendChild(tr);
         });
-    } catch (e) { 
-        console.error(e); 
-        window.showPopup("Erreur", "Vérifie les droits BDD"); 
-    }
+    } catch (e) { console.error(e); window.showPopup("Erreur", "Vérifie les droits BDD"); }
 };
 
 // CHANGER LE RÔLE (ADMIN <-> PLAYER)
@@ -104,90 +109,64 @@ window.toggleRole = async (_id, currentRole) => {
     if (!confirm(`Passer cet utilisateur en ${newRole.toUpperCase()} ?`)) return;
 
     try {
-        const { error } = await supabase
-            .from('players')
-            .update({ role: newRole })
-            .eq('_id', _id);
-            
-        if (error) throw error;
+        await updateDoc(doc(db, "players", _id), { role: newRole });
         window.showPopup("Succès", `Rôle mis à jour : ${newRole}`);
         loadAllPlayers();
     } catch (e) {
-        window.showPopup("Erreur", e.message);
+        window.showPopup("Erreur", escapeHtml(e.message));
     }
 };
 
 window.resetCooldown = async (_id, email) => {
     try {
         // Reset cooldowns pour toutes les générations
-        const packsbygen = {};
+        const packsByGen = {};
         for (let i = 1; i <= 7; i++) {
-            packsbygen[`gen${i}`] = {
-                availablepacks: 3,
-                lastdrawtime: 0,
+            packsByGen[`gen${i}`] = {
+                availablePacks: 3,
+                lastDrawTime: 0,
                 points: 0,
-                bonuspacks: 0
+                bonusPacks: 0
             };
         }
-        packsbygen['special_bryan'] = {
-            availablepacks: 3,
-            lastdrawtime: 0,
+        packsByGen['special_bryan'] = {
+            availablePacks: 3,
+            lastDrawTime: 0,
             points: 0,
-            bonuspacks: 0
+            bonusPacks: 0
         };
 
-        const { error } = await supabase
-            .from('players')
-            .update({
-                packsbygen: packsbygen,
-                admin_notification: {
-                    type: 'cooldown_reset',
-                    message: '<img src="assets/icons/zap.svg" class="title-icon" alt="zap"> Tous vos cooldowns ont été réinitialisés par un administrateur !',
-                    timestamp: Date.now()
-                }
-            })
-            .eq('_id', _id);
-            
-        if (error) throw error;
+        await updateDoc(doc(db, "players", _id), {
+            packsByGen: packsByGen,
+                adminNotification: {
+                type: 'cooldown_reset',
+                message: '<img src="assets/icons/zap.svg" class="title-icon" alt="zap"> Tous vos cooldowns ont été réinitialisés par un administrateur !',
+                timestamp: Date.now()
+            }
+        });
         window.showPopup("Succès", `Tous les cooldowns reset pour ${email}`); 
         loadAllPlayers(); 
     } catch (e) { 
-        window.showPopup("Erreur", e.message); 
+        window.showPopup("Erreur", escapeHtml(e.message)); 
     }
 };
 
 window.resetPlayer = async (_id, email) => {
     if (!confirm(`Vider tout le deck de ${email} ?`)) return;
     try { 
-        const { error } = await supabase
-            .from('players')
-            .update({ 
-                collection: [], 
-                lastdrawtime: 0, 
-                packsbygen: {} 
-            })
-            .eq('_id', _id);
-            
-        if (error) throw error;
+        await updateDoc(doc(db, "players", _id), { 
+            collection: [], 
+            lastDrawTime: 0, 
+            packsByGen: {} 
+        }); 
         window.showPopup("Succès", "Deck vidé."); 
         loadAllPlayers(); 
     } catch (e) { 
-        window.showPopup("Erreur", e.message); 
+        window.showPopup("Erreur", escapeHtml(e.message)); 
     }
 };
 
 window.deleteAccount = async (_id, email) => {
     if (!confirm(`SUPPRIMER DÉFINITIVEMENT ${email} ?`)) return;
-    try { 
-        const { error } = await supabase
-            .from('players')
-            .delete()
-            .eq('_id', _id);
-            
-        if (error) throw error;
-        window.showPopup("Adieu", "Compte supprimé."); 
-        loadAllPlayers(); 
-    } catch (e) { 
-        window.showPopup("Erreur", e.message); 
-    }
+    try { await deleteDoc(doc(db, "players", _id)); window.showPopup("Adieu", "Compte supprimé."); loadAllPlayers(); } catch (e) { window.showPopup("Erreur", escapeHtml(e.message)); }
 };

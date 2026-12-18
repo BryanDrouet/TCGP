@@ -2,28 +2,41 @@
 
 Retrouvez le jeu sur [https://bryandrouet.github.io/TCGP](https://bryandrouet.github.io/TCGP)
 
-## 🚀 Migration vers Supabase
+## Backend : Firebase
 
-Ce projet a été migré de Firebase vers Supabase pour de meilleures performances et fonctionnalités.
+Le jeu utilise **Firebase** (projet `tcgp-27e34`) :
 
-### Configuration initiale
+- **Firebase Authentication** : connexion Google et email/mot de passe,
+  réinitialisation de mot de passe par email.
+- **Cloud Firestore** : collections `players` (un document par joueur,
+  identifiant = UID Firebase Auth) et `sessions` (instance unique).
 
-1. **Configurez vos clés API Supabase** dans `supabase-config.js`
-2. **Exécutez le script SQL** `supabase-schema.sql` dans votre dashboard Supabase
-3. **Suivez le guide complet** dans `SETUP_SUPABASE.md`
+La configuration Firebase web est dans `script.js` et `admin.js`
+(`firebaseConfig`). Il s'agit de la configuration publique d'une
+application web Firebase ; la sécurité repose sur les règles
+Firestore et Firebase Auth du projet, à vérifier dans la console
+Firebase.
 
-### Fichiers importants
+Champs principaux d'un document `players` : `email`, `collection`,
+`packsByGen` (par génération : `availablePacks`, `lastDrawTime`,
+`points`, `bonusPacks`), `currentBooster`, `boosterRevealedCards`,
+`lastDrawTime`, `availablePacks`, `bonusPacks`,
+`notificationsEnabled`, `adminNotification`, `role`.
 
-- `SETUP_SUPABASE.md` - Guide de configuration complet
-- `SUPABASE_MIGRATION.md` - Documentation de la migration
-- `supabase-schema.sql` - Schéma de la base de données
-- `migrate-data.html` - Outil d'import des données Firebase
+## Fichiers principaux
 
-### Backups
+- `index.html` / `script.js` : le jeu.
+- `admin.html` / `admin.js` : panneau d'administration
+  (réservé aux comptes dont le document `players` a `role: 'admin'`).
+- `maintenance-config.js` / `maintenance.js` / `maintenance.html` :
+  mode maintenance (activer via `window.maintenance = true`).
+- `generator.js` : génération de cartes.
+- `sw.js` : service worker en mode passthrough (cache désactivé),
+  `clear-cache.html` : page de nettoyage du cache navigateur.
 
-Les backups Firebase sont disponibles dans le dossier `backups/` :
-- `backup_players.json` - Données des joueurs
-- `backup_users_auth.json` - Authentification des utilisateurs  
-- `backup_sessions.json` - Sessions actives
+## Backups
 
-Pour plus d'informations, consultez `SETUP_SUPABASE.md`.
+Le dossier `backups/` contient des exports JSON des données joueurs,
+sessions et comptes. Ces fichiers contiennent des données
+personnelles (emails, collections) : ne pas les diffuser, et
+envisager de les retirer du dépôt public.
